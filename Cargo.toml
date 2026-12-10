@@ -1,0 +1,32 @@
+[package]
+name = "candyfloss"
+version = "0.1.0-m0"
+edition = "2024"
+rust-version = "1.88"
+license = "GPL-3.0-or-later"
+description = "A memory-light terminal web browser"
+publish = false
+
+[dependencies]
+blitz-dom = { version = "=0.3.0-beta.7", default-features = false, features = ["floats"] }
+blitz-html = "=0.3.0-beta.7"
+blitz-traits = "=0.3.0-beta.7"
+blitz-net = { version = "=0.3.0-beta.7", features = ["cookies", "http2"] }
+style = { package = "stylo", version = "0.25" }
+parley = { version = "0.14", default-features = false, features = ["std"] }
+keyboard-types = "0.8"
+url = "2.5"
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+crossterm = "0.29"
+bytes = "1"
+taffy = "0.16"
+# Turn on the image decoders Blitz uses (it builds `image` with none).
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = 3
+strip = "symbols"
+panic = "abort"

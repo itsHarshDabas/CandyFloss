@@ -1,0 +1,38 @@
+<!doctype html>
+<html><head><title>CandyFloss</title>
+<style>
+body { background: #fff5fa; color: #3b1f2b; margin: 0; }
+main { max-width: 760px; margin: 0 auto; padding: 16px; }
+h1 { color: #d6336c; }
+.box { border: 1px solid #f3a6c4; background: #ffffff; padding: 16px; margin: 16px 0; }
+form { display: flex; gap: 8px; }
+input[type=text] { flex: 1; }
+.grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; }
+.grid a { display: block; background: #ffe0ee; padding: 16px; color: #8a1846; text-decoration: none; }
+kbd { color: #8a1846; font-weight: bold; }
+</style></head>
+<body><main>
+<h1>CandyFloss</h1>
+<p>A memory-light web browser for your terminal. Real layout, no JavaScript.</p>
+<div class="box">
+<form action="https://www.bing.com/search" method="get">
+<input type="text" name="q" placeholder="Search the web (Bing)">
+<button type="submit">Search</button>
+</form>
+</div>
+<div class="grid">
+<a href="https://en.wikipedia.org/wiki/Cotton_candy">Wikipedia</a>
+<a href="https://news.ycombinator.com/">Hacker News</a>
+<a href="https://lite.cnn.com/">CNN Lite</a>
+<a href="https://www.rust-lang.org/">Rust</a>
+<a href="https://docs.rs/">docs.rs</a>
+<a href="https://archlinux.org/">Arch Linux</a>
+</div>
+<h2>Keys</h2>
+<ul>
+<li><kbd>Ctrl+L</kbd> address bar, <kbd>Alt+Left</kbd>/<kbd>Alt+Right</kbd> back and forward</li>
+<li><kbd>Ctrl+T</kbd> new tab, <kbd>Ctrl+W</kbd> close tab, <kbd>Alt+1..9</kbd> switch tab</li>
+<li><kbd>Space</kbd>/<kbd>b</kbd> page down/up, mouse wheel scrolls, click links and fields</li>
+<li>Middle-click a link to open it in a new tab</li>
+</ul>
+</main></body></html>

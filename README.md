@@ -1,0 +1,84 @@
+# CandyFloss
+
+A memory-light web browser for the terminal, on Windows and Linux. It is the
+terminal sibling of CottonCandy.
+
+CandyFloss shows real page layout, not a column of plain text. Columns,
+flexbox, grid, tables, colours, borders and images all come through. It does
+this with the [Blitz](https://github.com/DioxusLabs/blitz) engine: html5ever
+parses the page, Stylo (Firefox's CSS engine) styles it, and Taffy and Parley
+lay it out. CandyFloss then paints the result into terminal cells. It runs no
+JavaScript, which is where most of a normal browser's memory goes.
+
+This is the **M0 spike** from the plan: enough of a browser to judge the
+approach on real sites and measure its memory.
+
+## What works
+
+- Real layout drawn as text, so text stays sharp and selectable in your terminal.
+- Images drawn as half-block pixels (`▀` with two colours per cell).
+- Tabs, address bar (a web address or a search through Bing), back, forward and reload.
+- Mouse: click links, buttons and form fields, scroll with the wheel. Hovering
+  a link highlights it and shows where it goes.
+- Forms: text and password fields, checkboxes, radio buttons, submit by GET
+  and POST, and cookies for the session.
+- Middle-click or Ctrl+click opens a link in a new tab.
+
+## Keys
+
+| Key | Action |
+| --- | --- |
+| Ctrl+L, F6, `o` | Address bar |
+| Alt+Left / Alt+Right, `H` / `L`, Backspace | Back / forward |
+| F5, Ctrl+R | Reload |
+| Ctrl+T, `t` | New tab |
+| Ctrl+W, `x` | Close tab |
+| Ctrl+PgDn / Ctrl+PgUp, Alt+1..9 | Switch tab |
+| `j` / `k`, arrows, wheel | Scroll |
+| Space / `b`, PgDn / PgUp | Page down / up |
+| Home / End, `G` | Top / bottom |
+| Tab | Focus the next link or field |
+| Esc | Leave a text field |
+| Ctrl+Q, `q` | Quit |
+
+## Build and run
+
+```sh
+cd candyfloss
+cargo build --release
+./target/release/candyfloss https://en.wikipedia.org/wiki/Cotton_candy
+```
+
+On Windows, run `target\release\candyfloss.exe` in Windows Terminal. A
+terminal with 24-bit colour looks best. Windows Terminal, WezTerm, kitty,
+GNOME Terminal and Konsole all have it.
+
+`candyfloss --dump [--cols N] [--rows N] URL` prints a page as ANSI text and
+exits. It is handy for tests and for checking how a page lays out.
+
+## How the layout maps onto the terminal
+
+Every page is laid out with one monospace font, DejaVu Sans Mono (bundled), at
+the size where a glyph is exactly 8 px wide, with a 16 px line height. So
+one terminal cell is 8 × 16 CSS px. A page 960 px wide fills 120 columns, and
+boxes, columns and table cells land on the right cells. Headings keep their
+colour and weight but not their size, because a terminal has one text size.
+
+## Memory
+
+Measured with `bench/bench.py`, the same 15 real sites for every browser, PSS
+of all the browser's processes 25 s after launch (median of 2 runs, Linux,
+no sandbox). CottonCandy is v1.2.4 and Chrome is 158. See the pull request for
+the table.
+
+## Known gaps (M0)
+
+- No JavaScript, so pages built entirely by scripts show little. The plan's
+  full-engine switch (CEF) is the fallback for those.
+- SVG images are not drawn yet; Sixel and Kitty images come in M3.
+- Inline margins between links are not kept, so a few words run together
+  ("Hacker Newsnew").
+- Background tabs keep their full layout. Dropping it is planned and would cut
+  the 15-tab number a lot.
+
+The bundled font is DejaVu Sans Mono; see `assets/fonts/LICENSE-DejaVu.txt`.
