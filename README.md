@@ -44,7 +44,7 @@ approach on real sites and measure its memory.
 ## Build and run
 
 ```sh
-cd candyfloss
+git clone https://github.com/itsHarshDabas/CandyFloss && cd CandyFloss
 cargo build --release
 ./target/release/candyfloss https://en.wikipedia.org/wiki/Cotton_candy
 ```
@@ -68,7 +68,7 @@ colour and weight but not their size, because a terminal has one text size.
 
 Measured with `bench/bench.py`, the same 15 real sites for every browser, PSS
 of all the browser's processes 25 s after launch (median of 2 runs, Linux,
-no sandbox). CottonCandy is v1.2.4 and Chrome is 158. See the pull request for
+no sandbox). CottonCandy is v1.2.4 and Chrome is 158. See [CottonCandy PR 29](https://github.com/itsHarshDabas/CottonCandy-Browser/pull/29) for
 the table.
 
 ## Known gaps (M0)

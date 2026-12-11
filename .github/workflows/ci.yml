@@ -1,0 +1,36 @@
+name: ci
+# Build and smoke-test CandyFloss on Linux and Windows.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked
+      # Lays out the built-in home page (no network) and prints it as terminal text.
+      - name: Smoke test
+        shell: bash
+        run: |
+          out=$(./target/release/candyfloss --dump --cols 100 --rows 30 about:home | sed 's/\x1b\[[0-9;]*m//g')
+          echo "$out"
+          echo "$out" | grep -q "memory-light web browser"
+      - name: Smoke test a real page
+        shell: bash
+        continue-on-error: true
+        run: ./target/release/candyfloss --dump --cols 120 --rows 40 https://news.ycombinator.com/ | sed 's/\x1b\[[0-9;]*m//g'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: candyfloss-${{ matrix.os }}
+          path: |
+            target/release/candyfloss
+            target/release/candyfloss.exe
+          if-no-files-found: error
