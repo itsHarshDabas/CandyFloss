@@ -1,9 +1,12 @@
 name: release
 # Builds CandyFloss for Linux and Windows and publishes a GitHub release.
-# Runs when a v* tag is pushed, or by hand with a tag name.
+# Runs when a v* tag is pushed, when a release is published (it then adds the
+# packages to it), or by hand with a tag name.
 on:
   push:
     tags: ["v*"]
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       tag:
@@ -12,7 +15,7 @@ on:
 permissions:
   contents: write
 env:
-  TAG: ${{ inputs.tag || github.ref_name }}
+  TAG: ${{ inputs.tag || github.event.release.tag_name || github.ref_name }}
 jobs:
   build:
     strategy:
