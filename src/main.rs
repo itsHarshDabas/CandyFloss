@@ -1,6 +1,6 @@
 //! CandyFloss: a memory-light terminal web browser.
 //!
-//! M0 spike: the lite engine (Blitz layout painted as terminal cells) inside a
+//! The lite engine (Blitz layout painted as terminal cells) inside a
 //! ratatui/crossterm shell with tabs, an address bar, mouse and keyboard.
 
 mod app;

@@ -10,8 +10,7 @@ parses the page, Stylo (Firefox's CSS engine) styles it, and Taffy and Parley
 lay it out. CandyFloss then paints the result into terminal cells. It runs no
 JavaScript, which is where most of a normal browser's memory goes.
 
-This is the **M0 spike** from the plan: enough of a browser to judge the
-approach on real sites and measure its memory.
+This is **v0.1**, the first release. See [CHANGELOG.md](CHANGELOG.md).
 
 ## What works
 
@@ -40,6 +39,12 @@ approach on real sites and measure its memory.
 | Tab | Focus the next link or field |
 | Esc | Leave a text field |
 | Ctrl+Q, `q` | Quit |
+
+## Download
+
+Get the latest build from [Releases](https://github.com/itsHarshDabas/CandyFloss/releases/latest):
+the `.tar.gz` for Linux (x86_64) or the `.zip` for Windows (x86_64). Unpack it
+and run `candyfloss` (or `candyfloss.exe`) with a web address.
 
 ## Build and run
 
@@ -71,7 +76,7 @@ of all the browser's processes 25 s after launch (median of 2 runs, Linux,
 no sandbox). CottonCandy is v1.2.4 and Chrome is 158. See [CottonCandy PR 29](https://github.com/itsHarshDabas/CottonCandy-Browser/pull/29) for
 the table.
 
-## Known gaps (M0)
+## Known gaps
 
 - No JavaScript, so pages built entirely by scripts show little. The plan's
   full-engine switch (CEF) is the fallback for those.
