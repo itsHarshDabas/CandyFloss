@@ -1,0 +1,87 @@
+name: release
+# Builds CandyFloss for Linux and Windows and publishes a GitHub release.
+# Runs when a v* tag is pushed, when a release is published (it then adds the
+# packages to it), or by hand with a tag name.
+on:
+  push:
+    tags: ["v*"]
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to release, for example v0.1"
+        required: true
+permissions:
+  contents: write
+env:
+  TAG: ${{ inputs.tag || github.event.release.tag_name || github.ref_name }}
+jobs:
+  build:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            archive: tar.gz
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # The tag must match Cargo.toml: v0.1 or v0.1.0 for version 0.1.0.
+      - name: Check version
+        shell: bash
+        run: |
+          ver=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          tag=${TAG#v}
+          [ "$tag" = "$ver" ] || [ "$tag.0" = "$ver" ] || { echo "Tag $TAG does not match Cargo.toml $ver"; exit 1; }
+      - run: cargo build --release --locked
+      - name: Smoke test
+        shell: bash
+        run: |
+          out=$(./target/release/candyfloss --dump --cols 100 --rows 30 about:home | sed 's/\x1b\[[0-9;]*m//g')
+          echo "$out" | grep -q "memory-light web browser"
+      - name: Package
+        shell: bash
+        run: |
+          name=candyfloss-$TAG-${{ matrix.target }}
+          mkdir "$name"
+          cp README.md LICENSE "$name"/
+          if [ "${{ matrix.archive }}" = zip ]; then
+            cp target/release/candyfloss.exe "$name"/
+            7z a "$name.zip" "$name" >/dev/null
+          else
+            cp target/release/candyfloss "$name"/
+            tar czf "$name.tar.gz" "$name"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-${{ matrix.target }}
+          path: candyfloss-*.${{ matrix.archive }}
+          if-no-files-found: error
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum candyfloss-* > SHA256SUMS
+          notes=$(awk -v t="## $TAG" '$0==t{f=1;next} /^## /{f=0} f' ../CHANGELOG.md)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" candyfloss-* SHA256SUMS --clobber
+          else
+            gh release create "$TAG" candyfloss-* SHA256SUMS --title "CandyFloss $TAG" --notes "$notes" --target "$GITHUB_SHA"
+          fi
