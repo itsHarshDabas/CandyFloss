@@ -27,6 +27,9 @@ const MAX_KITTY_PX: u32 = 960 * 540;
 /// The same for mpv before 0.40, whose Kitty output gets very slow with size.
 const MAX_OLD_MPV_PX: u32 = 640 * 360;
 
+/// Most pixels in one Sixel picture for xterm.
+const MAX_XTERM_PX: u32 = 300_000;
+
 /// Where the video is shown.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Place {
@@ -60,11 +63,14 @@ impl View {
     /// Cells that something was painted over are left out.
     pub fn of(grid: &Grid, top: u16, protocol: Protocol, cell: CellPx) -> Option<View> {
         let bx = grid.video?;
-        let (max_w, max_h) = if protocol == Protocol::Sixel {
-            ((MAX_SIXEL_SIDE / cell.0).max(1) as u16, (MAX_SIXEL_SIDE / cell.1).max(1) as u16)
-        } else {
-            (u16::MAX, u16::MAX)
-        };
+        let (mut max_w, mut max_h) = (u16::MAX, u16::MAX);
+        if protocol == Protocol::Sixel && std::env::var_os("XTERM_VERSION").is_some() {
+            // xterm cuts wide pictures off and ignores those of much over half a
+            // megabyte, so it gets the frame in pieces.
+            let cells = |px: u32, cell: u32| (px / cell).clamp(1, u16::MAX as u32) as u16;
+            max_w = cells(MAX_SIXEL_SIDE, cell.0);
+            max_h = cells(MAX_XTERM_PX / MAX_SIXEL_SIDE, cell.1);
+        }
         let i = |x: u16, y: u16| y as usize * grid.w as usize + x as usize;
         let mut free: Vec<bool> = grid.cells.iter().map(|c| c.img == VIDEO).collect();
         let mut rects = Vec::new();

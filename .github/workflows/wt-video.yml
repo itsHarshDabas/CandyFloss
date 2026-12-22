@@ -18,9 +18,11 @@ jobs:
           gh release download --repo microsoft/terminal --pattern '*_x64.zip' --dir wt
           Expand-Archive (Get-ChildItem wt/*_x64.zip | Select-Object -First 1) wt/x
           New-Item (Join-Path (Get-ChildItem wt/x -Directory | Select-Object -First 1) '.portable') -ItemType File
-          winget install shinchiro.mpv yt-dlp.yt-dlp --accept-source-agreements --accept-package-agreements --disable-interactivity | Select-String -NotMatch '█|▒'
+          winget install shinchiro.mpv yt-dlp.yt-dlp --accept-source-agreements --accept-package-agreements --disable-interactivity | Out-File winget.txt; Get-Content winget.txt | Where-Object { $_ -match 'nstall|Found|alias|PATH' }
           $env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')
-          Get-Command mpv,yt-dlp,deno,ffmpeg -ErrorAction Continue | Format-Table Name,Source
+          Get-ChildItem 'C:\Program Files','C:\Program Files (x86)',$env:LOCALAPPDATA -Recurse -Filter mpv.exe -ErrorAction SilentlyContinue | Format-Table FullName
+          Get-ChildItem HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\"App Paths",HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\"App Paths" -ErrorAction SilentlyContinue | Where-Object Name -match mpv | ForEach-Object { $_.Name; $_.GetValue('') }
+          Get-Command mpv,yt-dlp,deno,ffmpeg -ErrorAction SilentlyContinue | Format-Table Name,Source
           mkdir web | Out-Null
           curl.exe -sSL -o web/bbb.mp4 https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/720/Big_Buck_Bunny_720_10s_5MB.mp4
           ffmpeg -loglevel error -stream_loop 5 -i web/bbb.mp4 -f lavfi -i sine=440:r=44100 -t 60 -r 30 -c:v libx264 -preset veryfast -c:a aac web/clip.mp4
@@ -32,8 +34,9 @@ jobs:
           New-Item shots -ItemType Directory
           function Shot($n){ $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $i=New-Object System.Drawing.Bitmap $b.Width,$b.Height; [System.Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location,[System.Drawing.Point]::Empty,$b.Size); $i.Save("$PWD/shots/$n.png") }
           $env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')
+          $m=Get-ChildItem 'C:\Program Files','C:\Program Files (x86)',$env:LOCALAPPDATA -Recurse -Filter mpv.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($m) { $env:Path += ';' + $m.DirectoryName; & $m.FullName --version }
           function Key($k){ [System.Windows.Forms.SendKeys]::SendWait($k) }
-          mpv --version | Select-Object -First 1; Get-Command mpv | Format-List Source
           Start-Process python -ArgumentList '-m','http.server','8099','--directory','web' -WindowStyle Hidden
           $wt=(Get-ChildItem wt/x -Recurse -Filter WindowsTerminal.exe | Select-Object -First 1).FullName
           $exe=(Resolve-Path target/release/candyfloss.exe).Path
