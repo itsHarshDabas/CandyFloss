@@ -23,6 +23,15 @@ bytes = "1"
 taffy = "0.16"
 # Turn on the image decoders Blitz uses (it builds `image` with none).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+# Compresses images for the Kitty protocol.
+flate2 = "1"
+
+# Reading the terminal's answers about image support.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["event", "stdio"] }
+
+[target.'cfg(windows)'.dependencies]
+crossterm_winapi = "0.9.1"
 
 [profile.release]
 lto = "thin"

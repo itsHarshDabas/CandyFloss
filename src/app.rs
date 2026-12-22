@@ -13,8 +13,10 @@ use crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
     MouseButton, MouseEventKind,
 };
-use crossterm::execute;
-use crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode};
+use crossterm::{execute, queue};
+use crossterm::terminal::{
+    BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+};
 use blitz_traits::events::KeyState;
 use keyboard_types::{Code, Key, Location, Modifiers, NamedKey};
 use ratatui::Terminal;
@@ -25,6 +27,7 @@ use ratatui::style::{Color, Modifier, Style};
 use url::Url;
 
 use crate::engine::{CELL_H, CELL_W, Engine, Page};
+use crate::gfx::{Gfx, Protocol};
 use crate::paint::{Grid, Rgb, paint};
 
 pub const HOME: &str = "about:home";
@@ -61,6 +64,7 @@ enum Mode {
 struct App<'r> {
     rt: &'r tokio::runtime::Runtime,
     engine: Engine,
+    gfx: Gfx,
     tabs: Vec<Tab>,
     cur: usize,
     mode: Mode,
@@ -95,10 +99,13 @@ pub fn parse_input(s: &str) -> Url {
     u
 }
 
-pub fn run(rt: &tokio::runtime::Runtime, urls: Vec<String>) -> std::io::Result<()> {
+pub fn run(rt: &tokio::runtime::Runtime, urls: Vec<String>, images: Option<Protocol>) -> std::io::Result<()> {
     let mut stdout = std::io::stdout();
     enable_raw_mode()?;
-    execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
+    execute!(stdout, EnterAlternateScreen)?;
+    // Before mouse reports are on, so that they cannot mix with the answers.
+    let gfx = Gfx::detect(images);
+    execute!(stdout, EnableMouseCapture)?;
     let backend = CrosstermBackend::new(stdout);
     let mut term = Terminal::new(backend)?;
     let size = term.size()?;
@@ -114,6 +121,7 @@ pub fn run(rt: &tokio::runtime::Runtime, urls: Vec<String>) -> std::io::Result<(
     let mut app = App {
         rt,
         engine: Engine::new(),
+        gfx,
         tabs: Vec::new(),
         cur: 0,
         mode: Mode::Browse,
@@ -134,6 +142,7 @@ pub fn run(rt: &tokio::runtime::Runtime, urls: Vec<String>) -> std::io::Result<(
 
     let res = app.event_loop(&mut term);
 
+    app.gfx.clear(term.backend_mut())?;
     disable_raw_mode()?;
     execute!(term.backend_mut(), LeaveAlternateScreen, DisableMouseCapture)?;
     term.show_cursor()?;
@@ -269,6 +278,7 @@ impl App<'_> {
                     Event::Resize(w, h) => {
                         self.cols = w;
                         self.rows = h;
+                        self.gfx.resized(term.backend_mut())?;
                         let rows = self.page_rows();
                         for t in &mut self.tabs {
                             if let Some(p) = t.page.as_mut() {
@@ -625,8 +635,12 @@ impl App<'_> {
 
     fn draw(&mut self, term: &mut Term) -> std::io::Result<()> {
         let page_rows = self.page_rows();
-        let grid = self.tabs[self.cur].page.as_ref().map(|p| paint(&p.doc, self.cols, page_rows));
+        let mut grid = self.tabs[self.cur].page.as_ref().map(|p| paint(&p.doc, self.cols, page_rows));
         let hover = self.hover;
+        // Cells and the images over them appear together, where the terminal can do that.
+        if self.gfx.is_on() {
+            queue!(term.backend_mut(), BeginSynchronizedUpdate)?;
+        }
         term.draw(|f| {
             let area = f.area();
             let buf = f.buffer_mut();
@@ -646,6 +660,18 @@ impl App<'_> {
                 f.set_cursor_position((x.min(area.width.saturating_sub(1)), 1));
             }
         })?;
+        if self.gfx.is_on() {
+            let out = term.backend_mut();
+            match &grid {
+                Some(g) => self.gfx.show(g, TOP, out)?,
+                None => self.gfx.show(&Grid::new(0, 0, Rgb::WHITE), TOP, out)?,
+            }
+            execute!(out, EndSynchronizedUpdate)?;
+        }
+        if let Some(g) = &mut grid {
+            // Only the cells are needed from here on; let the image data go.
+            g.images = Vec::new();
+        }
         self.last_grid = grid;
         Ok(())
     }

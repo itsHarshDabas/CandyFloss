@@ -1,17 +1,19 @@
 //! Paints a laid-out Blitz document into a grid of terminal cells: real text in
 //! its real place and colour, box backgrounds, borders, form controls, and
-//! images as half-block pixels (two vertical pixels per cell).
+//! images as half-block pixels (two vertical pixels per cell). It also notes
+//! which cells belong to which image, so `gfx` can put real pixels there.
 
 use blitz_dom::node::{ListItemLayoutPosition, Marker, NodeData};
 use blitz_dom::{BaseDocument, CopyStyleGetters, Node, NodeId, local_name};
 use parley::PositionedLayoutItem;
+use parley::fontique::Blob;
 use style::properties::ComputedValues;
 use style::values::computed::Overflow;
 use style::values::specified::box_::DisplayOutside;
 
 use crate::engine::{CELL_H, CELL_W};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Rgb(pub u8, pub u8, pub u8);
 
 impl Rgb {
@@ -32,18 +34,56 @@ pub struct Cell {
     pub underline: bool,
     /// Node id of the `<a href>` this cell belongs to (0 = none).
     pub link: u64,
+    /// The image this cell shows, as 1 + its index in `Grid::images` (0 = none).
+    pub img: u32,
+    /// The colour behind that image.
+    pub under: Rgb,
+    /// A see-through box painted over that image: its colour and opacity.
+    pub tint: (Rgb, f32),
+}
+
+impl Cell {
+    /// Lay a see-through colour over the image in this cell.
+    fn add_tint(&mut self, c: Rgb, a: f32) {
+        let (old, old_a) = self.tint;
+        let total = a + old_a * (1.0 - a);
+        self.tint = (old.mix(c, a / total), total);
+    }
+}
+
+/// An image on the page and the cells it fills, some of which may be off screen.
+pub struct ImageRef {
+    /// RGBA pixels, shared with the document.
+    pub data: Blob<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub x: i32,
+    pub y: i32,
+    pub cols: u32,
+    pub rows: u32,
 }
 
 pub struct Grid {
     pub w: u16,
     pub h: u16,
     pub cells: Vec<Cell>,
+    pub images: Vec<ImageRef>,
 }
 
 impl Grid {
     pub fn new(w: u16, h: u16, bg: Rgb) -> Self {
-        let blank = Cell { ch: ' ', fg: Rgb::BLACK, bg, bold: false, underline: false, link: 0 };
-        Grid { w, h, cells: vec![blank; w as usize * h as usize] }
+        let blank = Cell {
+            ch: ' ',
+            fg: Rgb::BLACK,
+            bg,
+            bold: false,
+            underline: false,
+            link: 0,
+            img: 0,
+            under: bg,
+            tint: (Rgb::BLACK, 0.0),
+        };
+        Grid { w, h, cells: vec![blank; w as usize * h as usize], images: Vec::new() }
     }
     pub fn get(&self, x: i32, y: i32) -> Option<&Cell> {
         if x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 {
@@ -292,6 +332,7 @@ impl<'a> Painter<'a> {
             c.bold = bold;
             c.underline = underline;
             c.link = link;
+            c.img = 0;
         }
     }
 
@@ -309,6 +350,10 @@ impl<'a> Painter<'a> {
                     if a > 0.9 {
                         cell.ch = ' ';
                         cell.link = 0;
+                        cell.img = 0;
+                    } else if cell.img != 0 {
+                        cell.fg = cell.fg.mix(c, a);
+                        cell.add_tint(c, a);
                     }
                 }
             }
@@ -511,6 +556,7 @@ impl<'a> Painter<'a> {
                     if let Some(c) = self.grid.at(xx, row) {
                         c.bg = c.bg.mix(Rgb(230, 230, 236), if focused { 0.9 } else { 0.5 });
                         c.ch = ' ';
+                        c.img = 0;
                     }
                 }
             }
@@ -568,6 +614,16 @@ impl<'a> Painter<'a> {
             }
             (Rgb((r / a) as u8, (g / a) as u8, (b / a) as u8), a / n)
         };
+        self.grid.images.push(ImageRef {
+            data: img.data.clone(),
+            width: img.width,
+            height: img.height,
+            x: bx.x0,
+            y: bx.y0,
+            cols: cw as u32,
+            rows: ch as u32,
+        });
+        let index = self.grid.images.len() as u32;
         for row in 0..ch {
             for col in 0..cw {
                 let (gx, gy) = (bx.x0 + col, bx.y0 + row);
@@ -587,6 +643,9 @@ impl<'a> Painter<'a> {
                     c.bg = under.mix(bot, ba);
                     c.bold = false;
                     c.underline = false;
+                    c.img = index;
+                    c.under = under;
+                    c.tint = (Rgb::BLACK, 0.0);
                 }
             }
         }
