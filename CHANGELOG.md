@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Images are drawn with real pixels in terminals that support Kitty graphics or
+  Sixel. Other terminals keep the half-block pixels. `--images` overrides the
+  choice.
+- See-through boxes over an image now tint all of it, not every other half row.
+
 ## v0.1
 
 The first release of CandyFloss, a memory-light web browser for the terminal on

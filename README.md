@@ -15,7 +15,8 @@ This is **v0.1**, the first release. See [CHANGELOG.md](CHANGELOG.md).
 ## What works
 
 - Real layout drawn as text, so text stays sharp and selectable in your terminal.
-- Images drawn as half-block pixels (`▀` with two colours per cell).
+- Images in full resolution where the terminal can show them (see below), and as
+  half-block pixels (`▀` with two colours per cell) everywhere else.
 - Tabs, address bar (a web address or a search through Bing), back, forward and reload.
 - Mouse: click links, buttons and form fields, scroll with the wheel. Hovering
   a link highlights it and shows where it goes.
@@ -61,6 +62,20 @@ GNOME Terminal and Konsole all have it.
 `candyfloss --dump [--cols N] [--rows N] URL` prints a page as ANSI text and
 exits. It is handy for tests and for checking how a page lays out.
 
+## Images
+
+CandyFloss asks the terminal at startup what it supports and picks the best way
+to draw images:
+
+- **Kitty graphics**: full colour. kitty is tested; other terminals that
+  answer the same question should work too.
+- **Sixel**: real pixels in up to 256 colours per image, with dithering.
+  Windows Terminal has Sixel from version 1.22, and xterm has it when started
+  as a VT340 (`xterm -ti vt340`).
+- **Blocks**: any other terminal.
+
+`--images kitty|sixel|blocks` overrides the choice.
+
 ## How the layout maps onto the terminal
 
 Every page is laid out with one monospace font, DejaVu Sans Mono (bundled), at
@@ -80,7 +95,7 @@ the table.
 
 - No JavaScript, so pages built entirely by scripts show little. The plan's
   full-engine switch (CEF) is the fallback for those.
-- SVG images are not drawn yet; Sixel and Kitty images come in M3.
+- SVG images are not drawn yet.
 - Inline margins between links are not kept, so a few words run together
   ("Hacker Newsnew").
 - Background tabs keep their full layout. Dropping it is planned and would cut

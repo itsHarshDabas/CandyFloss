@@ -138,13 +138,14 @@ impl Gfx {
         out.flush()
     }
 
-    /// Show the images of `grid`, whose first row is terminal row `top`. The cells
-    /// must already be on screen: writing a cell removes the Sixel pixels in it.
-    pub fn show(&mut self, grid: &Grid, top: u16, out: &mut impl Write) -> std::io::Result<()> {
-        if !self.is_on() || (grid.images.is_empty() && self.shown.is_empty()) {
-            return Ok(());
+    /// What to write to show the images of `grid`, whose first row is terminal row
+    /// `top`. Write it after the cells: writing a cell removes the Sixel pixels in it.
+    pub fn frame(&mut self, grid: Option<&Grid>, top: u16) -> String {
+        let images = grid.map_or(&[][..], |g| &g.images);
+        if !self.is_on() || (images.is_empty() && self.shown.is_empty()) {
+            return String::new();
         }
-        let tiles = self.tiles(grid);
+        let tiles = grid.map(|g| self.tiles(g)).unwrap_or_default();
         let old = std::mem::take(&mut self.shown);
         let mut s = String::new();
         if self.protocol == Protocol::Kitty {
@@ -164,7 +165,7 @@ impl Gfx {
                 continue;
             }
             if !self.cache.contains_key(&t.look) {
-                let Some(img) = grid.images.iter().find(|i| i.data.id() == t.look.blob) else { continue };
+                let Some(img) = images.iter().find(|i| i.data.id() == t.look.blob) else { continue };
                 let rgb = render(img, &t.look, self.cell);
                 let scaled = if self.protocol == Protocol::Kitty {
                     let id = self.new_id();
@@ -192,11 +193,8 @@ impl Gfx {
             self.shown.push((t, placement));
         }
         self.trim(&mut s);
-        if !s.is_empty() {
-            // Keep the cursor where the address bar wants it.
-            write!(out, "\x1b7{s}\x1b8")?;
-        }
-        Ok(())
+        // Keep the cursor where the address bar wants it.
+        if s.is_empty() { s } else { format!("\x1b7{s}\x1b8") }
     }
 
     fn new_id(&mut self) -> u32 {

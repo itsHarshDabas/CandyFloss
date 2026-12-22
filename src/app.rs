@@ -1,6 +1,7 @@
 //! The terminal shell: tab bar, address bar, page view, status line, and the
 //! mapping from terminal keys and mouse to the page.
 
+use std::io::Write;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -637,7 +638,9 @@ impl App<'_> {
         let page_rows = self.page_rows();
         let mut grid = self.tabs[self.cur].page.as_ref().map(|p| paint(&p.doc, self.cols, page_rows));
         let hover = self.hover;
-        // Cells and the images over them appear together, where the terminal can do that.
+        // Scaling images takes a moment, so do it before anything reaches the screen.
+        // Then cells and images appear together, where the terminal can do that.
+        let pictures = self.gfx.frame(grid.as_ref(), TOP);
         if self.gfx.is_on() {
             queue!(term.backend_mut(), BeginSynchronizedUpdate)?;
         }
@@ -662,10 +665,7 @@ impl App<'_> {
         })?;
         if self.gfx.is_on() {
             let out = term.backend_mut();
-            match &grid {
-                Some(g) => self.gfx.show(g, TOP, out)?,
-                None => self.gfx.show(&Grid::new(0, 0, Rgb::WHITE), TOP, out)?,
-            }
+            out.write_all(pictures.as_bytes())?;
             execute!(out, EndSynchronizedUpdate)?;
         }
         if let Some(g) = &mut grid {
