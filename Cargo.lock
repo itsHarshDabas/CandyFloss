@@ -258,10 +258,12 @@ dependencies = [
  "parley",
  "ratatui",
  "rustix",
+ "serde_json",
  "stylo",
  "taffy",
  "tokio",
  "url",
+ "winapi",
 ]
 
 [[package]]

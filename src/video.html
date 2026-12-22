@@ -1,0 +1,18 @@
+<!doctype html>
+<html>
+<head>
+<title>{title}</title>
+<style>
+  body { margin: 0; background: #fff; color: #222; }
+  /* As large as fits with the title still in view. */
+  video { display: block; width: 100%; max-width: calc((100vh - 64px) * 16 / 9); margin: 0 auto; }
+  .about { max-width: calc((100vh - 64px) * 16 / 9); margin: 16px auto 0; }
+  h1 { margin: 0; }
+  p { margin: 0; color: #777; }
+</style>
+</head>
+<body>
+<video src="{src}"></video>
+<div class="about"><h1>{title}</h1><p>{by}</p></div>
+</body>
+</html>

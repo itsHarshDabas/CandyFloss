@@ -29,7 +29,8 @@ use url::Url;
 
 use crate::engine::{CELL_H, CELL_W, Engine, Page};
 use crate::gfx::{Gfx, Protocol};
-use crate::paint::{Grid, Rgb, paint};
+use crate::paint::{Grid, Rgb, VIDEO, paint};
+use crate::video::{Place, Player, View, clock};
 
 pub const HOME: &str = "about:home";
 pub const HOME_HTML: &str = include_str!("home.html");
@@ -43,6 +44,7 @@ struct Tab {
     history: Vec<String>,
     pos: usize,
     error: Option<String>,
+    player: Option<Player>,
 }
 
 impl Tab {
@@ -75,6 +77,8 @@ struct App<'r> {
     hover: u64,
     clock: Instant,
     last_grid: Option<Grid>,
+    /// The player's part of the status line, as last drawn.
+    video_line: String,
     quit: bool,
     dirty: bool,
 }
@@ -132,6 +136,7 @@ pub fn run(rt: &tokio::runtime::Runtime, urls: Vec<String>, images: Option<Proto
         hover: 0,
         clock: Instant::now(),
         last_grid: None,
+        video_line: String::new(),
         quit: false,
         dirty: true,
     };
@@ -143,6 +148,7 @@ pub fn run(rt: &tokio::runtime::Runtime, urls: Vec<String>, images: Option<Proto
 
     let res = app.event_loop(&mut term);
 
+    app.tabs.clear();
     app.gfx.clear(term.backend_mut())?;
     disable_raw_mode()?;
     execute!(term.backend_mut(), LeaveAlternateScreen, DisableMouseCapture)?;
@@ -162,7 +168,7 @@ impl App<'_> {
     }
 
     fn new_tab(&mut self, url: &str, term: &mut Term) {
-        self.tabs.push(Tab { page: None, history: Vec::new(), pos: 0, error: None });
+        self.tabs.push(Tab { page: None, history: Vec::new(), pos: 0, error: None, player: None });
         self.cur = self.tabs.len() - 1;
         self.navigate(Engine::get_request(parse_input(url)), true, term);
     }
@@ -172,6 +178,7 @@ impl App<'_> {
             self.quit = true;
             return;
         }
+        self.stop_video(i);
         self.tabs.remove(i);
         if self.cur >= self.tabs.len() {
             self.cur = self.tabs.len() - 1;
@@ -189,9 +196,12 @@ impl App<'_> {
         let (cols, rows) = (self.cols, self.page_rows());
         let result = if target == HOME {
             Ok((Url::parse(HOME).unwrap(), HOME_HTML.to_string()))
+        } else if let Some(page) = self.engine.video_page(self.rt, &req.url) {
+            Ok(page)
         } else {
             self.engine.fetch(self.rt, req)
         };
+        self.stop_video(self.cur);
         let tab = &mut self.tabs[self.cur];
         match result {
             Ok((url, html)) => {
@@ -255,6 +265,161 @@ impl App<'_> {
         self.scroll_by(if top { -1_000_000 } else { 1_000_000 });
     }
 
+    /// Play a video of the current page. Only one plays at a time.
+    fn play(&mut self, place: Place) {
+        for i in 0..self.tabs.len() {
+            self.stop_video(i);
+        }
+        self.dirty = true;
+        let Some(page) = self.tabs[self.cur].page.as_ref() else { return };
+        let url = match place {
+            Place::Node(id) => page.video_url(id),
+            Place::Full => page.url.clone(),
+        };
+        if !matches!(url.scheme(), "http" | "https" | "file") {
+            return self.status = "There is no video on this page".into();
+        }
+        let grid = self.video_grid(Some(place));
+        let Some(view) = grid.and_then(|g| View::of(&g, TOP, self.gfx.protocol(), self.gfx.cell())) else { return };
+        let page_url = page.url.clone();
+        let id = self.gfx.new_id();
+        match Player::start(&url, &page_url, place, view, id) {
+            Ok(p) => {
+                self.tabs[self.cur].player = Some(p);
+                self.status.clear();
+            }
+            Err(e) => self.status = e,
+        }
+    }
+
+    /// The `v` key: play the video in view, else the first one, else ask yt-dlp
+    /// whether it knows a video at this address.
+    fn play_page(&mut self) {
+        let rows = self.page_rows() as i32;
+        let Some(page) = self.tabs[self.cur].page.as_ref() else { return };
+        let top = (page.doc.viewport_scroll().y / CELL_H as f64) as i32;
+        // As in `paint`, tiny boxes are not videos to look at.
+        let videos: Vec<_> = page
+            .videos()
+            .into_iter()
+            .filter_map(|id| Some((id, page.rows_of(id)?)))
+            .filter(|(_, (_, h))| *h >= 3)
+            .collect();
+        let in_view = videos.iter().find(|(_, (y, h))| *y < top + rows && y + h > top);
+        match in_view.or(videos.first()).copied() {
+            Some((id, (y, h))) => {
+                if y < top || y + h > top + rows {
+                    self.scroll_by(y - top - ((rows - h) / 2).max(0));
+                }
+                self.play(Place::Node(id));
+            }
+            None => self.play(Place::Full),
+        }
+    }
+
+    fn stop_video(&mut self, tab: usize) {
+        if let Some(p) = self.tabs[tab].player.take() {
+            self.gfx.forget(p.kitty_id);
+            self.dirty = true;
+        }
+    }
+
+    fn toggle_full(&mut self) {
+        if let Some(p) = self.tabs[self.cur].player.as_mut() {
+            p.place = match (p.place, p.node) {
+                (Place::Full, Some(id)) => Place::Node(id),
+                _ => Place::Full,
+            };
+            self.dirty = true;
+        }
+    }
+
+    /// Keys for the playing video. False when the key is not one of them.
+    fn video_key(&mut self, k: KeyEvent) -> bool {
+        if k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
+            return false;
+        }
+        let Some(p) = &self.tabs[self.cur].player else { return false };
+        match k.code {
+            KeyCode::Char(' ') => p.toggle_pause(),
+            KeyCode::Left => p.seek(-5),
+            KeyCode::Right => p.seek(5),
+            KeyCode::Char('9') => p.change_volume(-5),
+            KeyCode::Char('0') => p.change_volume(5),
+            KeyCode::Char('m') => p.toggle_mute(),
+            KeyCode::Char('f') => self.toggle_full(),
+            KeyCode::Char('s') | KeyCode::Esc => self.stop_video(self.cur),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Show the next video frame and notice changes in the player.
+    fn tick_video(&mut self, term: &mut Term) -> std::io::Result<()> {
+        // A video in another tab can end too, but its line is not on screen.
+        let Some(p) = self.tabs[self.cur].player.as_mut() else {
+            if !self.video_line.is_empty() {
+                self.video_line.clear();
+                self.dirty = true;
+            }
+            return Ok(());
+        };
+        if let Some(why) = p.status().failed {
+            self.stop_video(self.cur);
+            self.status = why;
+            return Ok(());
+        }
+        let first = !p.started;
+        if let Some(frame) = p.take_frame() {
+            if first {
+                // Take the loading text away; the frame then goes over it.
+                self.draw(term)?;
+            }
+            let out = term.backend_mut();
+            queue!(out, BeginSynchronizedUpdate)?;
+            out.write_all(b"\x1b7")?;
+            out.write_all(&frame)?;
+            out.write_all(b"\x1b8")?;
+            execute!(out, EndSynchronizedUpdate)?;
+        }
+        let line = self.video_status();
+        if line != self.video_line {
+            self.video_line = line;
+            self.dirty = true;
+        }
+        Ok(())
+    }
+
+    fn video_status(&mut self) -> String {
+        let Some(p) = self.tabs[self.cur].player.as_mut() else { return String::new() };
+        let fps = p.fps();
+        let st = p.status();
+        if !p.started {
+            return "Loading the video …   s stop".into();
+        }
+        let icon = if st.ended { "■" } else if st.paused { "Ⅱ" } else { "▶" };
+        let length = if st.duration > 0.0 { format!(" / {}", clock(st.duration)) } else { String::new() };
+        let sound = if st.muted { "muted".into() } else { format!("vol {}", st.volume.round()) };
+        let rate = if st.ended || st.paused { String::new() } else { format!("  {fps} fps") };
+        format!(
+            "{icon} {}{length}  {sound}{rate}   Space pause  ←/→ seek  9/0 volume  m mute  f full page  s stop",
+            clock(st.time)
+        )
+    }
+
+    /// The page grid with the player in it.
+    fn video_grid(&self, place: Option<Place>) -> Option<Grid> {
+        let tab = &self.tabs[self.cur];
+        let page = tab.page.as_ref()?;
+        let loading = if tab.player.as_ref().is_some_and(|p| p.started) { "" } else { "Loading …" };
+        let rows = self.page_rows();
+        Some(match place {
+            Some(Place::Full) => Grid::all_video(self.cols, rows, loading),
+            Some(Place::Node(id)) => paint(&page.doc, self.cols, rows, page.painted_videos(Some(id), loading)),
+            None => paint(&page.doc, self.cols, rows, page.painted_videos(None, "")),
+        })
+    }
+
     fn event_loop(&mut self, term: &mut Term) -> std::io::Result<()> {
         while !self.quit {
             // Blitz asked to navigate (link click, form submit).
@@ -272,7 +437,13 @@ impl App<'_> {
                 self.draw(term)?;
                 self.dirty = false;
             }
-            if event::poll(Duration::from_millis(50))? {
+            self.tick_video(term)?;
+            if self.dirty {
+                continue;
+            }
+            // Frames wait for us while a video plays, so look often then.
+            let wait = if self.tabs[self.cur].player.is_some() { 4 } else { 50 };
+            if event::poll(Duration::from_millis(wait))? {
                 match event::read()? {
                     Event::Key(k) if k.kind != KeyEventKind::Release => self.on_key(k, term),
                     Event::Mouse(m) => self.on_mouse(m, term),
@@ -394,8 +565,13 @@ impl App<'_> {
             return;
         }
 
+        if self.video_key(k) {
+            return;
+        }
+
         let page = self.page_rows() as i32;
         match k.code {
+            KeyCode::Char('v') => self.play_page(),
             KeyCode::Char('q') => self.quit = true,
             KeyCode::Char('o') | KeyCode::Char('g') if !ctrl => self.open_address(),
             KeyCode::Char('j') | KeyCode::Down => self.scroll_by(2),
@@ -554,6 +730,9 @@ impl App<'_> {
                             return self.navigate(Engine::get_request(u), true, term);
                         }
                     }
+                    if self.click_video(col, row) {
+                        return;
+                    }
                     let now = self.now();
                     let Some(p) = self.tabs[self.cur].page.as_ref() else { return };
                     let down = self.pointer(p, col, row, MouseEventButton::Main, true);
@@ -597,6 +776,22 @@ impl App<'_> {
         }
     }
 
+    /// Click a video: start it, or pause and go on. False when it is not one.
+    fn click_video(&mut self, col: u16, row: u16) -> bool {
+        let Some(cell) = self.last_grid.as_ref().and_then(|g| g.get(col as i32, (row - TOP) as i32)) else { return false };
+        if cell.img == VIDEO {
+            if let Some(p) = &self.tabs[self.cur].player {
+                p.toggle_pause();
+            }
+            return true;
+        }
+        if cell.video != 0 {
+            self.play(Place::Node(blitz_dom::NodeId::from_u64(cell.video)));
+            return true;
+        }
+        false
+    }
+
     fn link_id_at(&self, col: u16, row: u16) -> u64 {
         if row < TOP {
             return 0;
@@ -636,7 +831,18 @@ impl App<'_> {
 
     fn draw(&mut self, term: &mut Term) -> std::io::Result<()> {
         let page_rows = self.page_rows();
-        let mut grid = self.tabs[self.cur].page.as_ref().map(|p| paint(&p.doc, self.cols, page_rows));
+        let mut grid = self.video_grid(self.tabs[self.cur].player.as_ref().map(|p| p.place));
+        let view = grid.as_ref().and_then(|g| View::of(g, TOP, self.gfx.protocol(), self.gfx.cell()));
+        let cur = self.cur;
+        for (i, t) in self.tabs.iter_mut().enumerate() {
+            if let Some(p) = t.player.as_mut() {
+                let view = if i == cur { view.clone() } else { None };
+                if view.is_none() && p.is_shown() {
+                    self.gfx.forget(p.kitty_id);
+                }
+                p.set_view(view);
+            }
+        }
         let hover = self.hover;
         // Scaling images takes a moment, so do it before anything reaches the screen.
         // Then cells and images appear together, where the terminal can do that.
@@ -730,6 +936,8 @@ impl App<'_> {
         buf.set_style(Rect { x: 0, y, width: area.width, height: 1 }, st);
         let msg = if !self.status.is_empty() {
             self.status.clone()
+        } else if !self.video_line.is_empty() && matches!(self.mode, Mode::Browse) {
+            self.video_line.clone()
         } else if let Mode::Address { .. } = self.mode {
             "Enter: go   Esc: cancel   Ctrl+U: clear".to_string()
         } else {

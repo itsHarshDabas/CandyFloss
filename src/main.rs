@@ -7,6 +7,7 @@ mod app;
 mod engine;
 mod gfx;
 mod paint;
+mod video;
 
 use std::io::Write;
 
@@ -62,7 +63,10 @@ fn main() {
         let fetched = if url.as_str() == app::HOME {
             Ok((url, app::HOME_HTML.to_string()))
         } else {
-            engine.fetch(&rt, engine::Engine::get_request(url))
+            match engine.video_page(&rt, &url) {
+                Some(page) => Ok(page),
+                None => engine.fetch(&rt, engine::Engine::get_request(url)),
+            }
         };
         let (final_url, html) = match fetched {
             Ok(v) => v,
@@ -80,7 +84,7 @@ fn main() {
         }
         let height = if rows == 0 { page.height_rows().clamp(1, 2000) as u16 } else { rows };
         page.resize(cols, height);
-        let grid = paint::paint(&page.doc, cols, height);
+        let grid = paint::paint(&page.doc, cols, height, page.painted_videos(None, ""));
         let mut out = std::io::stdout().lock();
         let _ = out.write_all(app::grid_to_ansi(&grid).as_bytes());
         return;

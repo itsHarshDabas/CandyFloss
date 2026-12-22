@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use image::{RgbImage, imageops};
 
-use crate::paint::{Grid, ImageRef, Rgb};
+use crate::paint::{Grid, ImageRef, Rgb, VIDEO};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Protocol {
@@ -24,10 +24,10 @@ pub enum Protocol {
 }
 
 /// Size of one terminal cell in the pixels the graphics protocol uses.
-type CellPx = (u32, u32);
+pub type CellPx = (u32, u32);
 
 /// Largest Sixel picture side we send; xterm cuts pictures off at 1000 px.
-const MAX_SIXEL_SIDE: u32 = 960;
+pub const MAX_SIXEL_SIDE: u32 = 960;
 /// Images scaled to more pixels than this stay as blocks.
 const MAX_IMAGE_PX: u64 = 24_000_000;
 /// Scaled images kept for scrolling back, in bytes (ours for Sixel, the terminal's for Kitty).
@@ -77,6 +77,8 @@ pub struct Gfx {
     shown: Vec<(Tile, u32)>,
     cache: HashMap<Look, Scaled>,
     alpha: HashMap<u64, bool>,
+    /// Pictures of other parts of the program to take off the screen.
+    gone: Vec<u32>,
     next_id: u32,
 }
 
@@ -90,6 +92,7 @@ impl Gfx {
             shown: Vec::new(),
             cache: HashMap::new(),
             alpha: HashMap::new(),
+            gone: Vec::new(),
             // Ids are shared by everything running in the window, so start somewhere of our own.
             next_id: (std::process::id() & 0xffff) << 12 | 1,
         };
@@ -105,6 +108,14 @@ impl Gfx {
             _ => Protocol::Blocks,
         });
         gfx
+    }
+
+    pub fn protocol(&self) -> Protocol {
+        self.protocol
+    }
+
+    pub fn cell(&self) -> CellPx {
+        self.cell
     }
 
     pub fn is_on(&self) -> bool {
@@ -141,6 +152,21 @@ impl Gfx {
     /// What to write to show the images of `grid`, whose first row is terminal row
     /// `top`. Write it after the cells: writing a cell removes the Sixel pixels in it.
     pub fn frame(&mut self, grid: Option<&Grid>, top: u16) -> String {
+        let mut s = String::new();
+        for id in self.gone.drain(..) {
+            let _ = write!(s, "\x1b_Ga=d,d=I,i={id},q=2\x1b\\");
+        }
+        s + &self.images(grid, top)
+    }
+
+    /// Delete a Kitty picture (a video frame) with the next draw.
+    pub fn forget(&mut self, id: u32) {
+        if self.protocol == Protocol::Kitty {
+            self.gone.push(id);
+        }
+    }
+
+    fn images(&mut self, grid: Option<&Grid>, top: u16) -> String {
         let images = grid.map_or(&[][..], |g| &g.images);
         if !self.is_on() || (images.is_empty() && self.shown.is_empty()) {
             return String::new();
@@ -197,7 +223,7 @@ impl Gfx {
         if s.is_empty() { s } else { format!("\x1b7{s}\x1b8") }
     }
 
-    fn new_id(&mut self) -> u32 {
+    pub fn new_id(&mut self) -> u32 {
         self.next_id += 1;
         self.next_id
     }
@@ -234,6 +260,9 @@ impl Gfx {
             .collect();
         let look_at = |x: u16, y: u16| -> Option<(u32, Look)> {
             let c = &grid.cells[y as usize * grid.w as usize + x as usize];
+            if c.img == VIDEO {
+                return None;
+            }
             let n = c.img.checked_sub(1)?;
             let img = &grid.images[n as usize];
             if (img.cols * cw) as u64 * (img.rows * ch) as u64 > MAX_IMAGE_PX {
@@ -434,7 +463,7 @@ fn bucket(c: [u8; 3]) -> usize {
     (c[0] as usize >> 3) << 10 | (c[1] as usize >> 3) << 5 | c[2] as usize >> 3
 }
 
-fn median_cut(img: &RgbImage) -> Vec<[u8; 3]> {
+pub fn median_cut(img: &RgbImage) -> Vec<[u8; 3]> {
     // Count and sum per 15-bit colour, so palette entries are true averages.
     let mut hist = vec![[0u64; 4]; 1 << 15];
     for p in img.pixels() {
