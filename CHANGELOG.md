@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Videos play inside the page, with sound: `<video>` elements, YouTube links and
+  embeds, and other sites yt-dlp knows. Click one or press `v`. Needs mpv, and
+  yt-dlp for YouTube and similar sites.
 - Images are drawn with real pixels in terminals that support Kitty graphics or
   Sixel. Other terminals keep the half-block pixels. `--images` overrides the
   choice.

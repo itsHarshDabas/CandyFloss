@@ -116,6 +116,13 @@ impl View {
     }
 }
 
+enum Order {
+    /// A command for mpv, as it is.
+    Tell(Value),
+    /// Send frames of this size from now on.
+    Resize(u32, u32),
+}
+
 /// What mpv last told us.
 #[derive(Clone, Default, Debug)]
 pub struct Status {
@@ -169,7 +176,7 @@ pub struct Player {
     #[cfg(windows)]
     _job: Option<job::Job>,
     shared: Arc<Shared>,
-    commands: mpsc::Sender<Value>,
+    commands: mpsc::Sender<Order>,
     asked: (u32, u32),
     shown: VecDeque<Instant>,
     pub started: bool,
@@ -263,13 +270,9 @@ impl Player {
         st.ready = None;
         drop(st);
         self.shared.changed.notify_all();
-        // Another box size: mpv reads its output size when it opens the output,
-        // which switching the video track off and on makes it do.
         if let Some((w, h)) = size.filter(|s| *s != self.asked) {
             self.asked = (w, h);
-            self.send(json!(["set_property", "vid", "no"]));
-            size_commands(w, h).into_iter().for_each(|c| self.send(c));
-            self.send(json!(["set_property", "vid", "auto"]));
+            let _ = self.commands.send(Order::Resize(w, h));
         }
     }
 
@@ -305,7 +308,7 @@ impl Player {
     }
 
     fn send(&self, command: Value) {
-        let _ = self.commands.send(command);
+        let _ = self.commands.send(Order::Tell(command));
     }
 
     pub fn toggle_pause(&self) {
@@ -469,7 +472,7 @@ fn is_old(version: &str) -> bool {
 
 /// Load the video, pass commands on and keep the status fresh until mpv ends.
 /// Returns why it ended.
-fn control(endpoint: Endpoint, url: &str, commands: &mpsc::Receiver<Value>, shared: &Shared) -> String {
+fn control(endpoint: Endpoint, url: &str, commands: &mpsc::Receiver<Order>, shared: &Shared) -> String {
     let lost = || "mpv stopped".to_string();
     let since = Instant::now();
     let pipe = loop {
@@ -519,7 +522,11 @@ fn control(endpoint: Endpoint, url: &str, commands: &mpsc::Receiver<Value>, shar
         match commands.recv_timeout(Duration::from_millis(250)) {
             Ok(c) => {
                 for c in std::iter::once(c).chain(std::iter::from_fn(|| commands.try_recv().ok())) {
-                    if mpv.ask(c).is_err() {
+                    let done = match c {
+                        Order::Tell(c) => mpv.ask(c).map(|_| ()),
+                        Order::Resize(w, h) => mpv.resize(w, h),
+                    };
+                    if done.is_err() {
                         return lost();
                     }
                 }
@@ -538,6 +545,22 @@ struct Mpv {
 }
 
 impl Mpv {
+    /// mpv reads its output size when it opens the output, which switching the
+    /// video track off and on makes it do. That needs a short seek, so a stream
+    /// that cannot seek keeps its size and we scale the frames ourselves.
+    fn resize(&mut self, w: u32, h: u32) -> std::io::Result<()> {
+        let seekable = self.ask(json!(["get_property", "seekable"]))? == true
+            && self.ask(json!(["get_property", "partially-seekable"]))? != true;
+        if seekable {
+            self.ask(json!(["set_property", "vid", "no"]))?;
+            for c in size_commands(w, h) {
+                self.ask(c)?;
+            }
+            self.ask(json!(["set_property", "vid", "auto"]))?;
+        }
+        Ok(())
+    }
+
     /// Send one command and wait for its answer (null when mpv refused it).
     /// Reading only while an answer is due matters on Windows, where a waiting
     /// read on a pipe would block writing to it.
