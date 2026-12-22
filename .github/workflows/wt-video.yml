@@ -25,7 +25,7 @@ jobs:
           Get-Command mpv,yt-dlp,deno,ffmpeg -ErrorAction SilentlyContinue | Format-Table Name,Source
           mkdir web | Out-Null
           curl.exe -sSL -o web/bbb.mp4 https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/720/Big_Buck_Bunny_720_10s_5MB.mp4
-          ffmpeg -loglevel error -stream_loop 5 -i web/bbb.mp4 -f lavfi -i sine=440:r=44100 -t 60 -r 30 -c:v libx264 -preset veryfast -c:a aac web/clip.mp4
+          ffmpeg -loglevel error -stream_loop 5 -i web/bbb.mp4 -f lavfi -i sine=440:r=44100 -t 60 -r 30 -c:v libx264 -preset veryfast -c:a aac -movflags +faststart web/clip.mp4
           '<title>Video</title><h1>A page with a video</h1><video src=clip.mp4 width=640 height=360></video><p>After it</p>' | Set-Content web/index.html
       - name: Play
         shell: pwsh
@@ -34,8 +34,7 @@ jobs:
           New-Item shots -ItemType Directory
           function Shot($n){ $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $i=New-Object System.Drawing.Bitmap $b.Width,$b.Height; [System.Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location,[System.Drawing.Point]::Empty,$b.Size); $i.Save("$PWD/shots/$n.png") }
           $env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')
-          $m=Get-ChildItem 'C:\Program Files','C:\Program Files (x86)',$env:LOCALAPPDATA -Recurse -Filter mpv.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($m) { $env:Path += ';' + $m.DirectoryName; & $m.FullName --version }
+          
           function Key($k){ [System.Windows.Forms.SendKeys]::SendWait($k) }
           Start-Process python -ArgumentList '-m','http.server','8099','--directory','web' -WindowStyle Hidden
           $wt=(Get-ChildItem wt/x -Recurse -Filter WindowsTerminal.exe | Select-Object -First 1).FullName

@@ -187,7 +187,7 @@ impl Player {
         let (w, h) = view.frame_size(false);
         // Streams much taller than the box only cost memory and decoding time.
         let tall = [360, 480, 720, 1080].into_iter().find(|t| *t >= h).unwrap_or(1080);
-        let mut cmd = Command::new("mpv");
+        let mut cmd = Command::new(mpv_program());
         cmd.args(["--no-config", "--no-terminal", "--idle=yes", "--keep-open=yes", "--force-window=no"])
             .args(["--osc=no", "--osd-level=0", "--input-default-bindings=no", "--audio-display=no"])
             .args(["--vo=kitty", "--vo-kitty-alt-screen=no", "--vo-kitty-config-clear=no", "--vo-kitty-use-shm=no"])
@@ -947,13 +947,31 @@ pub fn is_file(url: &Url) -> bool {
     matches!(ext.as_str(), "mp4" | "m4v" | "webm" | "mkv" | "mov" | "ogv" | "m3u8" | "mpd" | "avi")
 }
 
+/// mpv's Windows installer (the one winget uses) does not add it to the PATH.
+fn mpv_program() -> std::path::PathBuf {
+    if cfg!(windows) && !on_path("mpv") {
+        let installed = ["ProgramFiles", "LOCALAPPDATA"].iter().filter_map(std::env::var_os).flat_map(|d| {
+            let d = std::path::PathBuf::from(d);
+            [d.join("MPV Player"), d.join("mpv"), d.join("Programs").join("mpv")]
+        });
+        if let Some(p) = installed.map(|d| d.join("mpv.exe")).find(|p| p.is_file()) {
+            return p;
+        }
+    }
+    "mpv".into()
+}
+
 fn on_path(name: &str) -> bool {
     let name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(&name).is_file()))
 }
 
 fn install_hint() -> &'static str {
-    if cfg!(windows) { "See \"Videos\" in the README for how to install it." } else { "Install the mpv and yt-dlp packages, then try again." }
+    if cfg!(windows) {
+        "Run: winget install shinchiro.mpv yt-dlp.yt-dlp, then open a new terminal."
+    } else {
+        "Install the mpv and yt-dlp packages, then try again."
+    }
 }
 
 /// `1:05` or `1:02:03`.
