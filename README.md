@@ -17,6 +17,8 @@ This is **v0.1**, the first release. See [CHANGELOG.md](CHANGELOG.md).
 - Real layout drawn as text, so text stays sharp and selectable in your terminal.
 - Images in full resolution where the terminal can show them (see below), and as
   half-block pixels (`▀` with two colours per cell) everywhere else.
+- Videos with sound, inside the page: `<video>` elements, YouTube links and
+  embeds, and other sites yt-dlp knows (see [Videos](#videos)).
 - Tabs, address bar (a web address or a search through Bing), back, forward and reload.
 - Mouse: click links, buttons and form fields, scroll with the wheel. Hovering
   a link highlights it and shows where it goes.
@@ -37,6 +39,7 @@ This is **v0.1**, the first release. See [CHANGELOG.md](CHANGELOG.md).
 | `j` / `k`, arrows, wheel | Scroll |
 | Space / `b`, PgDn / PgUp | Page down / up |
 | Home / End, `G` | Top / bottom |
+| `v` | Play the video on this page |
 | Tab | Focus the next link or field |
 | Esc | Leave a text field |
 | Ctrl+Q, `q` | Quit |
@@ -75,6 +78,38 @@ to draw images:
 - **Blocks**: any other terminal.
 
 `--images kitty|sixel|blocks` overrides the choice.
+
+## Videos
+
+Click a video, or press `v`, to play it where it sits on the page. The page
+around it stays usable. YouTube links open a small page with the video, its title
+and its channel. On a page that only builds its player with JavaScript, `v` asks
+yt-dlp for the video and plays it over the whole page.
+
+| Key | While a video plays |
+| --- | --- |
+| Space, click | Pause / go on |
+| Left / Right | Back / forward 5 seconds |
+| `9` / `0`, `m` | Volume down / up, mute |
+| `f` | Whole page / back into its box |
+| `s`, Esc | Stop |
+
+This needs [mpv](https://mpv.io), and [yt-dlp](https://github.com/yt-dlp/yt-dlp)
+for YouTube and similar sites. Neither runs until you play something.
+
+- Windows: `winget install shinchiro.mpv yt-dlp.yt-dlp`, then open a new terminal.
+- Arch: `sudo pacman -S mpv yt-dlp deno`. Debian and Ubuntu: `sudo apt install mpv`,
+  and yt-dlp from its own site, because the packaged one is too old for YouTube.
+
+yt-dlp needs a JavaScript runtime such as Deno for YouTube; winget installs it along.
+YouTube sometimes asks for a sign-in to prove you are not a bot. CandyFloss
+then shows yt-dlp's message and does not play the video.
+
+Videos use the same output as images: Kitty graphics, Sixel or blocks. Frames the
+terminal has no time for are dropped, so the picture stays in step with the sound,
+and the status line shows how many it gets per second. If that is low, make the
+window smaller or use `--images blocks`. mpv 0.40 or newer gives a sharper picture,
+because older versions are too slow at more than 640 × 360.
 
 ## How the layout maps onto the terminal
 

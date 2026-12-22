@@ -3,7 +3,9 @@
 //! images as half-block pixels (two vertical pixels per cell). It also notes
 //! which cells belong to which image, so `gfx` can put real pixels there.
 
-use blitz_dom::node::{ListItemLayoutPosition, Marker, NodeData};
+use std::collections::HashMap;
+
+use blitz_dom::node::{ListItemLayoutPosition, Marker, NodeData, RasterImageData};
 use blitz_dom::{BaseDocument, CopyStyleGetters, Node, NodeId, local_name};
 use parley::PositionedLayoutItem;
 use parley::fontique::Blob;
@@ -11,7 +13,7 @@ use style::properties::ComputedValues;
 use style::values::computed::Overflow;
 use style::values::specified::box_::DisplayOutside;
 
-use crate::engine::{CELL_H, CELL_W};
+use crate::engine::{CELL_H, CELL_W, is_video};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Rgb(pub u8, pub u8, pub u8);
@@ -25,6 +27,9 @@ impl Rgb {
     }
 }
 
+/// `Cell::img` for cells that show the playing video.
+pub const VIDEO: u32 = u32::MAX;
+
 #[derive(Clone, Copy, Debug)]
 pub struct Cell {
     pub ch: char,
@@ -34,6 +39,8 @@ pub struct Cell {
     pub underline: bool,
     /// Node id of the `<a href>` this cell belongs to (0 = none).
     pub link: u64,
+    /// Node id of the video box this cell belongs to (0 = none).
+    pub video: u64,
     /// The image this cell shows, as 1 + its index in `Grid::images` (0 = none).
     pub img: u32,
     /// The colour behind that image.
@@ -43,6 +50,20 @@ pub struct Cell {
 }
 
 impl Cell {
+    fn blank(bg: Rgb) -> Cell {
+        Cell {
+            ch: ' ',
+            fg: Rgb::BLACK,
+            bg,
+            bold: false,
+            underline: false,
+            link: 0,
+            video: 0,
+            img: 0,
+            under: bg,
+            tint: (Rgb::BLACK, 0.0),
+        }
+    }
     /// Lay a see-through colour over the image in this cell.
     fn add_tint(&mut self, c: Rgb, a: f32) {
         let (old, old_a) = self.tint;
@@ -63,27 +84,59 @@ pub struct ImageRef {
     pub rows: u32,
 }
 
+/// The box of the playing video, in cells; part of it may be off screen.
+#[derive(Clone, Copy)]
+pub struct VideoBox {
+    pub x: i32,
+    pub y: i32,
+    pub cols: u16,
+    pub rows: u16,
+}
+
 pub struct Grid {
     pub w: u16,
     pub h: u16,
     pub cells: Vec<Cell>,
     pub images: Vec<ImageRef>,
+    pub video: Option<VideoBox>,
 }
 
 impl Grid {
     pub fn new(w: u16, h: u16, bg: Rgb) -> Self {
-        let blank = Cell {
-            ch: ' ',
-            fg: Rgb::BLACK,
-            bg,
-            bold: false,
-            underline: false,
-            link: 0,
-            img: 0,
-            under: bg,
-            tint: (Rgb::BLACK, 0.0),
-        };
-        Grid { w, h, cells: vec![blank; w as usize * h as usize], images: Vec::new() }
+        Grid { w, h, cells: vec![Cell::blank(bg); w as usize * h as usize], images: Vec::new(), video: None }
+    }
+    /// A grid that is all video. `loading` is shown until the first frame.
+    pub fn all_video(w: u16, h: u16, loading: &str) -> Self {
+        let mut g = Grid::new(w, h, Rgb::BLACK);
+        g.set_video(Clip { x0: 0, y0: 0, x1: w as i32, y1: h as i32 }, Clip { x0: 0, y0: 0, x1: w as i32, y1: h as i32 }, 0, loading);
+        g
+    }
+    fn set_video(&mut self, bx: Clip, clip: Clip, node: u64, loading: &str) {
+        let r = bx.intersect(clip);
+        for y in r.y0..r.y1 {
+            for x in r.x0..r.x1 {
+                if let Some(c) = self.at(x, y) {
+                    // A colour nothing else uses, so that these cells are always
+                    // written again (which clears the video) once it stops.
+                    *c = Cell { fg: Rgb(1, 2, 3), video: node, img: VIDEO, ..Cell::blank(Rgb::BLACK) };
+                }
+            }
+        }
+        self.caption(bx, clip, loading, Rgb(200, 200, 205));
+        self.video = Some(VideoBox { x: bx.x0, y: bx.y0, cols: (bx.x1 - bx.x0) as u16, rows: (bx.y1 - bx.y0) as u16 });
+    }
+    /// Centred text on the middle row of a box.
+    fn caption(&mut self, bx: Clip, clip: Clip, text: &str, fg: Rgb) {
+        let n = text.chars().count() as i32;
+        let (x, y) = (bx.x0 + (bx.x1 - bx.x0 - n) / 2, bx.y0 + (bx.y1 - bx.y0) / 2);
+        for (i, ch) in text.chars().enumerate() {
+            let x = x + i as i32;
+            if bx.contains(x, y) && clip.contains(x, y) {
+                if let Some(c) = self.at(x, y) {
+                    (c.ch, c.fg, c.bg, c.bold) = (ch, fg, Rgb::BLACK, true);
+                }
+            }
+        }
     }
     pub fn get(&self, x: i32, y: i32) -> Option<&Cell> {
         if x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 {
@@ -149,13 +202,23 @@ pub struct Painter<'a> {
     /// Viewport scroll in px (vertical only).
     scroll_y: f32,
     focused: Option<NodeId>,
+    videos: Videos<'a>,
+}
+
+/// The page's videos: their preview pictures, and which one plays.
+#[derive(Clone, Copy)]
+pub struct Videos<'a> {
+    pub posters: &'a HashMap<NodeId, RasterImageData>,
+    pub playing: Option<NodeId>,
+    /// Shown in the playing box until its first frame.
+    pub loading: &'a str,
 }
 
 /// Paint the visible part of `doc` into a `cols` x `rows` grid.
-pub fn paint(doc: &BaseDocument, cols: u16, rows: u16) -> Grid {
+pub fn paint(doc: &BaseDocument, cols: u16, rows: u16, videos: Videos) -> Grid {
     let canvas = canvas_bg(doc);
     let scroll_y = doc.viewport_scroll().y as f32;
-    let mut p = Painter { doc, grid: Grid::new(cols, rows, canvas), scroll_y, focused: doc.get_focussed_node_id() };
+    let mut p = Painter { doc, grid: Grid::new(cols, rows, canvas), scroll_y, focused: doc.get_focussed_node_id(), videos };
     if let Some(root) = doc.try_root_element() {
         let clip = Clip { x0: 0, y0: 0, x1: cols as i32, y1: rows as i32 };
         p.element(root.id, 0.0, -scroll_y, clip);
@@ -262,6 +325,9 @@ impl<'a> Painter<'a> {
                 if let Some(img) = el.raster_image_data() {
                     self.image(img, bx, child_clip);
                 }
+                if is_video(node) {
+                    self.video(id, bx, child_clip);
+                }
                 self.form_control(node, &styles, bx, child_clip);
                 if node.flags.is_inline_root() {
                     if let Some(tl) = el.inline_layout_data.as_ref() {
@@ -350,6 +416,7 @@ impl<'a> Painter<'a> {
                     if a > 0.9 {
                         cell.ch = ' ';
                         cell.link = 0;
+                        cell.video = 0;
                         cell.img = 0;
                     } else if cell.img != 0 {
                         cell.fg = cell.fg.mix(c, a);
@@ -572,6 +639,54 @@ impl<'a> Painter<'a> {
                     self.put(x0, row, '▏', fg, false, false, 0, clip);
                 } else {
                     self.put(caret, row, '▏', fg, false, false, 0, clip);
+                }
+            }
+        }
+    }
+
+    /// A video: black where it plays, else its preview picture and a play button.
+    fn video(&mut self, id: NodeId, bx: Clip, clip: Clip) {
+        let (cw, ch) = (bx.x1 - bx.x0, bx.y1 - bx.y0);
+        // Tiny ones are sound players and trackers.
+        if cw < 8 || ch < 3 {
+            return;
+        }
+        if self.videos.playing == Some(id) {
+            return self.grid.set_video(bx, clip, id.as_u64(), self.videos.loading);
+        }
+        let r = bx.intersect(clip);
+        for y in r.y0..r.y1 {
+            for x in r.x0..r.x1 {
+                if let Some(c) = self.grid.at(x, y) {
+                    *c = Cell::blank(Rgb(24, 24, 28));
+                }
+            }
+        }
+        if let Some(p) = self.videos.posters.get(&id) {
+            // Fit the picture inside the box, as `object-fit: contain` does.
+            let (w, h) = (cw as f32 * CELL_W, ch as f32 * CELL_H);
+            let k = (w / p.width as f32).min(h / p.height as f32);
+            let cols = ((p.width as f32 * k / CELL_W).round() as i32).clamp(1, cw);
+            let rows = ((p.height as f32 * k / CELL_H).round() as i32).clamp(1, ch);
+            let (x0, y0) = (bx.x0 + (cw - cols) / 2, bx.y0 + (ch - rows) / 2);
+            self.image(p, Clip { x0, y0, x1: x0 + cols, y1: y0 + rows }, clip);
+        }
+        for y in r.y0..r.y1 {
+            for x in r.x0..r.x1 {
+                if let Some(c) = self.grid.at(x, y) {
+                    c.video = id.as_u64();
+                }
+            }
+        }
+        let label = "  ▶ Play  ";
+        let n = label.chars().count() as i32;
+        let (x0, y0) = (bx.x0 + (cw - n) / 2, bx.y0 + ch / 2);
+        for (i, c) in label.chars().enumerate() {
+            let x = x0 + i as i32;
+            if bx.contains(x, y0) {
+                self.put(x, y0, c, Rgb::WHITE, true, false, 0, clip);
+                if let Some(cell) = self.grid.at(x, y0).filter(|_| clip.contains(x, y0)) {
+                    cell.bg = Rgb(214, 51, 132);
                 }
             }
         }

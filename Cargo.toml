@@ -25,13 +25,16 @@ taffy = "0.16"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # Compresses images for the Kitty protocol.
 flate2 = "1"
+# mpv's control protocol, and YouTube's video details.
+serde_json = "1"
 
 # Reading the terminal's answers about image support.
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["event", "stdio"] }
+rustix = { version = "1", features = ["event", "process", "stdio"] }
 
 [target.'cfg(windows)'.dependencies]
 crossterm_winapi = "0.9.1"
+winapi = { version = "0.3.9", features = ["handleapi", "jobapi2", "winnt"] }
 
 [profile.release]
 lto = "thin"
