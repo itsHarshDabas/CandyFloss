@@ -282,8 +282,8 @@ impl App<'_> {
         let grid = self.video_grid(Some(place));
         let Some(view) = grid.and_then(|g| View::of(&g, TOP, self.gfx.protocol(), self.gfx.cell())) else { return };
         let page_url = page.url.clone();
-        let id = self.gfx.new_id();
-        match Player::start(&url, &page_url, place, view, id) {
+        let ids = [self.gfx.new_id(), self.gfx.new_id()];
+        match Player::start(&url, &page_url, place, view, ids) {
             Ok(p) => {
                 self.tabs[self.cur].player = Some(p);
                 self.status.clear();
@@ -319,7 +319,7 @@ impl App<'_> {
 
     fn stop_video(&mut self, tab: usize) {
         if let Some(p) = self.tabs[tab].player.take() {
-            self.gfx.forget(p.kitty_id);
+            self.gfx.forget(p.kitty_ids);
             self.dirty = true;
         }
     }
@@ -838,7 +838,7 @@ impl App<'_> {
             if let Some(p) = t.player.as_mut() {
                 let view = if i == cur { view.clone() } else { None };
                 if view.is_none() && p.is_shown() {
-                    self.gfx.forget(p.kitty_id);
+                    self.gfx.forget(p.kitty_ids);
                 }
                 p.set_view(view);
             }

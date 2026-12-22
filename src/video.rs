@@ -20,8 +20,12 @@ use url::Url;
 use crate::gfx::{CellPx, MAX_SIXEL_SIDE, Protocol, median_cut};
 use crate::paint::{Grid, VIDEO};
 
-/// Most pixels we ask mpv for; larger boxes are scaled up from this.
-const MAX_FRAME_PX: f64 = 1280.0 * 720.0;
+/// Most pixels we ask mpv for; larger boxes are scaled up from this. Kitty scales
+/// well by itself, and has to be sent every pixel in full.
+const MAX_SIXEL_PX: u32 = 1280 * 720;
+const MAX_KITTY_PX: u32 = 960 * 540;
+/// The same for mpv before 0.40, whose Kitty output gets very slow with size.
+const MAX_OLD_MPV_PX: u32 = 640 * 360;
 
 /// Where the video is shown.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -91,12 +95,17 @@ impl View {
     }
 
     /// The frame size to ask mpv for.
-    fn frame_size(&self) -> (u32, u32) {
+    fn frame_size(&self, old_mpv: bool) -> (u32, u32) {
         if self.protocol == Protocol::Blocks {
             return (self.cols as u32, self.rows as u32 * 2);
         }
         let (w, h) = ((self.cols as u32 * self.cell.0) as f64, (self.rows as u32 * self.cell.1) as f64);
-        let k = (MAX_FRAME_PX / (w * h)).sqrt().min(1.0);
+        let most = match self.protocol {
+            _ if old_mpv => MAX_OLD_MPV_PX,
+            Protocol::Kitty => MAX_KITTY_PX,
+            _ => MAX_SIXEL_PX,
+        };
+        let k = (most as f64 / (w * h)).sqrt().min(1.0);
         ((w * k).round().max(1.0) as u32, (h * k).round().max(1.0) as u32)
     }
 }
@@ -130,6 +139,7 @@ struct State {
     turn: u64,
     ready: Option<(u64, Vec<u8>)>,
     status: Status,
+    old_mpv: bool,
     closed: bool,
 }
 
@@ -157,17 +167,18 @@ pub struct Player {
     asked: (u32, u32),
     shown: VecDeque<Instant>,
     pub started: bool,
-    pub kitty_id: u32,
+    /// Two pictures that take turns, so that one is always whole on screen.
+    pub kitty_ids: [u32; 2],
 }
 
 impl Player {
     /// Start mpv on `url`. The first frame arrives later.
-    pub fn start(url: &Url, referrer: &Url, place: Place, view: View, kitty_id: u32) -> Result<Player, String> {
+    pub fn start(url: &Url, referrer: &Url, place: Place, view: View, kitty_ids: [u32; 2]) -> Result<Player, String> {
         if (is_embed(url) || (url == referrer && !is_file(url))) && !on_path("yt-dlp") {
             return Err(format!("Videos from this site need yt-dlp. {}", install_hint()));
         }
         let endpoint = Endpoint::new().map_err(|e| format!("Could not start the video: {e}"))?;
-        let (w, h) = view.frame_size();
+        let (w, h) = view.frame_size(false);
         // Streams much taller than the box only cost memory and decoding time.
         let tall = [360, 480, 720, 1080].into_iter().find(|t| *t >= h).unwrap_or(1080);
         let mut cmd = Command::new("mpv");
@@ -207,12 +218,12 @@ impl Player {
         let s = shared.clone();
         std::thread::spawn(move || read_frames(BufReader::with_capacity(1 << 18, out), &s));
         let s = shared.clone();
-        std::thread::spawn(move || draw_frames(&s, kitty_id));
+        std::thread::spawn(move || draw_frames(&s, kitty_ids));
         let (commands, rx) = mpsc::channel();
         let s = shared.clone();
         let url = url.to_string();
         std::thread::spawn(move || {
-            let end = control(&endpoint, &url, &rx, &s);
+            let end = control(endpoint, &url, &rx, &s);
             s.lock().status.failed.get_or_insert(end);
         });
         Ok(Player {
@@ -229,7 +240,7 @@ impl Player {
             asked: (w, h),
             shown: VecDeque::new(),
             started: false,
-            kitty_id,
+            kitty_ids,
         })
     }
 
@@ -239,7 +250,8 @@ impl Player {
         if st.view == view {
             return;
         }
-        let size = view.as_ref().map(View::frame_size);
+        let old = st.old_mpv;
+        let size = view.as_ref().map(|v| v.frame_size(old));
         st.view = view;
         st.turn += 1;
         st.ready = None;
@@ -250,8 +262,7 @@ impl Player {
         if let Some((w, h)) = size.filter(|s| *s != self.asked) {
             self.asked = (w, h);
             self.send(json!(["set_property", "vid", "no"]));
-            self.send(json!(["set_property", "options/vo-kitty-width", w]));
-            self.send(json!(["set_property", "options/vo-kitty-height", h]));
+            size_commands(w, h).into_iter().for_each(|c| self.send(c));
             self.send(json!(["set_property", "vid", "auto"]));
         }
     }
@@ -439,9 +450,20 @@ impl Drop for Endpoint {
     }
 }
 
+fn size_commands(w: u32, h: u32) -> [Value; 2] {
+    [json!(["set_property", "options/vo-kitty-width", w]), json!(["set_property", "options/vo-kitty-height", h])]
+}
+
+/// Whether a version such as `mpv 0.37.0` or `mpv v0.41.0-12-gabc` is before 0.40.
+fn is_old(version: &str) -> bool {
+    let v = version.trim_start_matches("mpv").trim_start().trim_start_matches('v');
+    let mut n = v.split(['.', '-']).map(|n| n.parse::<u32>().ok());
+    matches!((n.next(), n.next()), (Some(Some(0)), Some(Some(minor))) if minor < 40)
+}
+
 /// Load the video, pass commands on and keep the status fresh until mpv ends.
 /// Returns why it ended.
-fn control(endpoint: &Endpoint, url: &str, commands: &mpsc::Receiver<Value>, shared: &Shared) -> String {
+fn control(endpoint: Endpoint, url: &str, commands: &mpsc::Receiver<Value>, shared: &Shared) -> String {
     let lost = || "mpv stopped".to_string();
     let since = Instant::now();
     let pipe = loop {
@@ -452,8 +474,20 @@ fn control(endpoint: &Endpoint, url: &str, commands: &mpsc::Receiver<Value>, sha
             Err(_) => std::thread::sleep(Duration::from_millis(30)),
         }
     };
+    // Connected, so its name is not needed any more.
+    drop(endpoint);
     let mut mpv = Mpv { pipe: BufReader::new(pipe), id: 0, log: String::new(), failed: None };
     let _ = mpv.ask(json!(["request_log_messages", "error"]));
+    if mpv.ask(json!(["get_property", "mpv-version"])).is_ok_and(|v| v.as_str().is_some_and(is_old)) {
+        let size = {
+            let mut st = shared.lock();
+            st.old_mpv = true;
+            st.view.as_ref().map(|v| v.frame_size(true))
+        };
+        for c in size.into_iter().flat_map(|(w, h)| size_commands(w, h)) {
+            let _ = mpv.ask(c);
+        }
+    }
     if mpv.ask(json!(["loadfile", url])).is_err() {
         return lost();
     }
@@ -514,7 +548,8 @@ impl Mpv {
             match v["event"].as_str() {
                 Some("log-message") => {
                     let text = v["text"].as_str().unwrap_or("").trim();
-                    if !text.is_empty() {
+                    // yt-dlp's own words say more than what mpv makes of them later.
+                    if self.log.is_empty() || (text.contains("ERROR:") && !self.log.contains("ERROR:")) {
                         self.log = text.to_string();
                     }
                 }
@@ -561,9 +596,14 @@ fn read_frames(mut out: impl BufRead, shared: &Shared) {
             continue;
         }
         data.extend_from_slice(&body[semi + 1..]);
-        if key("m") == Some("0") {
-            let want = size.0 as usize * size.1 as usize * 4;
-            if want > 0 && data.len() == want {
+        // mpv 0.40 sends the string's closing zero too, and no version marks the
+        // end of a frame that fits in one piece, so go by the length.
+        while data.last() == Some(&0) {
+            data.pop();
+        }
+        let want = size.0 as usize * size.1 as usize * 4;
+        if want > 0 && data.len() >= want {
+            if data.len() == want {
                 let frame = Frame { w: size.0, h: size.1, base64: std::mem::take(&mut data) };
                 let mut st = shared.lock();
                 if st.closed {
@@ -575,12 +615,13 @@ fn read_frames(mut out: impl BufRead, shared: &Shared) {
                 shared.changed.notify_all();
             }
             data.clear();
+            size = (0, 0);
         }
     }
 }
 
 /// Turn the newest frame into terminal output whenever the last one was taken.
-fn draw_frames(shared: &Shared, kitty_id: u32) {
+fn draw_frames(shared: &Shared, mut kitty_ids: [u32; 2]) {
     let mut drawn = u64::MAX;
     let mut palette = None;
     loop {
@@ -602,7 +643,10 @@ fn draw_frames(shared: &Shared, kitty_id: u32) {
         let mut s = Vec::new();
         let frame = fit(frame, &view);
         match view.protocol {
-            Protocol::Kitty => kitty(&mut s, &frame, &view, kitty_id),
+            Protocol::Kitty => {
+                kitty(&mut s, &frame, &view, kitty_ids);
+                kitty_ids.reverse();
+            }
             Protocol::Sixel => sixel(&mut s, &decode(&frame), &view, &mut palette),
             Protocol::Blocks => blocks(&mut s, &decode(&frame), &view),
         }
@@ -664,8 +708,8 @@ fn decode(f: &Frame) -> RgbImage {
     RgbImage::from_raw(f.w, f.h, px).expect("length was checked")
 }
 
-fn kitty(s: &mut Vec<u8>, f: &Frame, view: &View, id: u32) {
-    // Sending an id again replaces the picture and takes its old placements away.
+/// Show a frame as picture `id`, then take the one before it, `last`, away.
+fn kitty(s: &mut Vec<u8>, f: &Frame, view: &View, [id, last]: [u32; 2]) {
     let mut chunks = f.base64.chunks(4096).peekable();
     let mut head = format!("a=t,i={id},f=24,s={},v={},q=2,", f.w, f.h);
     s.reserve(f.base64.len() + f.base64.len() / 200);
@@ -693,6 +737,7 @@ fn kitty(s: &mut Vec<u8>, f: &Frame, view: &View, id: u32) {
             r.size.1
         );
     }
+    let _ = write!(s, "\x1b_Ga=d,d=I,i={last},q=2\x1b\\");
 }
 
 /// Two pixels per cell, for terminals without graphics.
@@ -888,6 +933,10 @@ pub fn is_embed(url: &Url) -> bool {
 
 /// A link straight to a video file or stream.
 pub fn is_file(url: &Url) -> bool {
+    // "File:Clip.webm" on a wiki is a page about the file.
+    if url.path().rsplit('/').next().is_some_and(|name| name.contains(':')) {
+        return false;
+    }
     let ext = url.path().rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
     matches!(ext.as_str(), "mp4" | "m4v" | "webm" | "mkv" | "mov" | "ogv" | "m3u8" | "mpd" | "avi")
 }
@@ -925,6 +974,9 @@ mod tests {
         read_frames(&out[..], &shared);
         let f = shared.lock().frame.take().unwrap();
         assert_eq!(decode(&f).into_raw(), [1, 2, 3, 4, 5, 6]);
+        // As mpv 0.40 ends a frame, and one that fits in a single piece.
+        read_frames(&b"\x1b_Ga=T,f=24,s=2,v=1,m=1;AQIDBAUG\x1b\\\x1b_Gm=0;\0\x1b\\"[..], &shared);
+        assert_eq!(decode(&shared.lock().frame.take().unwrap()).into_raw(), [1, 2, 3, 4, 5, 6]);
         // One that was cut short is not a frame.
         read_frames(&b"\x1b_Ga=T,f=24,s=2,v=1,m=1;AQID\x1b\\\x1b_Gm=0;\x1b\\"[..], &shared);
         assert!(shared.lock().frame.is_none());
@@ -959,6 +1011,13 @@ mod tests {
     }
 
     #[test]
+    fn knows_old_versions() {
+        for (v, old) in [("mpv 0.37.0", true), ("mpv v0.39.0-3-gabc", true), ("mpv v0.40.0", false), ("mpv 1.0", false), ("mpv abc123", false)] {
+            assert_eq!(is_old(v), old, "{v}");
+        }
+    }
+
+    #[test]
     fn finds_youtube_ids() {
         let id = |s: &str| youtube_id(&Url::parse(s).unwrap());
         for s in [
@@ -980,7 +1039,7 @@ mod tests {
     fn sixel_speed() {
         for (cols, rows) in [(64, 18), (96, 27), (120, 34)] {
             let v = view(Protocol::Sixel, cols, rows);
-            let (w, h) = v.frame_size();
+            let (w, h) = v.frame_size(false);
             let img = RgbImage::from_fn(w, h, |x, y| {
                 image::Rgb([(x * 255 / w) as u8, (y * 255 / h) as u8, ((x * 7) ^ (y * 5)) as u8])
             });

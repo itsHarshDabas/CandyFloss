@@ -159,10 +159,10 @@ impl Gfx {
         s + &self.images(grid, top)
     }
 
-    /// Delete a Kitty picture (a video frame) with the next draw.
-    pub fn forget(&mut self, id: u32) {
+    /// Delete Kitty pictures (the video's) with the next draw.
+    pub fn forget(&mut self, ids: [u32; 2]) {
         if self.protocol == Protocol::Kitty {
-            self.gone.push(id);
+            self.gone.extend(ids);
         }
     }
 
