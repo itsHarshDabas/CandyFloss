@@ -36,7 +36,7 @@ jobs:
           $env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')
           
           function Key($k){ [System.Windows.Forms.SendKeys]::SendWait($k) }
-          Start-Process npx.cmd -ArgumentList '-y','http-server','web','-p','8099','-a','127.0.0.1','-s' -WindowStyle Hidden; Start-Sleep 12
+          Start-Process python -ArgumentList '.github/srv.py' -WindowStyle Hidden; Start-Sleep 2
           $wt=(Get-ChildItem wt/x -Recurse -Filter WindowsTerminal.exe | Select-Object -First 1).FullName
           $exe=(Resolve-Path target/release/candyfloss.exe).Path
           Start-Process $wt -ArgumentList '-M','new-tab','--',$exe,'http://127.0.0.1:8099/'
