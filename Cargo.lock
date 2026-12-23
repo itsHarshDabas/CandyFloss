@@ -251,14 +251,19 @@ dependencies = [
  "blitz-traits",
  "bytes",
  "crossterm",
+ "crossterm_winapi",
+ "flate2",
  "image",
  "keyboard-types",
  "parley",
  "ratatui",
+ "rustix",
+ "serde_json",
  "stylo",
  "taffy",
  "tokio",
  "url",
+ "winapi",
 ]
 
 [[package]]

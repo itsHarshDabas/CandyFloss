@@ -16,6 +16,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked
+      - name: Unit tests
+        if: runner.os == 'Linux'
+        run: cargo test --locked
       # Lays out the built-in home page (no network) and prints it as terminal text.
       - name: Smoke test
         shell: bash

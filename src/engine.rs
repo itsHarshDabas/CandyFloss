@@ -6,16 +6,21 @@
 //! CSS widths in px then map straight onto columns, so real layouts (columns,
 //! flexbox, grid, tables) survive the trip to the terminal.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use blitz_dom::{DocumentConfig, FontContext, UserAgentStylesheet};
+use blitz_dom::node::RasterImageData;
+use blitz_dom::{DocumentConfig, FontContext, Node, NodeId, UserAgentStylesheet, local_name};
 use blitz_html::HtmlDocument;
 use blitz_traits::navigation::{NavigationOptions, NavigationProvider};
 use blitz_traits::net::{Body, Method, Request};
 use blitz_traits::shell::{ColorScheme, Viewport};
 use parley::fontique::{Blob, Collection, CollectionOptions, SourceCache};
 use url::Url;
+
+use crate::paint::Videos;
+use crate::video;
 
 /// Width of one terminal cell in CSS px.
 pub const CELL_W: f32 = 8.0;
@@ -37,6 +42,9 @@ const TERMINAL_CSS: &str = r#"
   font-style: normal !important;
 }
 h1, h2, h3, h4, h5, h6, th, b, strong { font-weight: bold; }
+/* Until a video plays we do not know its shape; most are 16:9. */
+video { width: 640px; aspect-ratio: 16 / 9; }
+video, iframe { max-width: 100%; }
 "#;
 
 pub const USER_AGENT: &str = concat!(
@@ -76,6 +84,24 @@ pub struct Page {
     pub doc: HtmlDocument,
     pub url: Url,
     pub title: String,
+    /// Preview pictures of the page's videos.
+    pub posters: HashMap<NodeId, RasterImageData>,
+    posters_rx: mpsc::Receiver<(NodeId, RasterImageData)>,
+}
+
+/// More previews than this on one page are not fetched.
+const MAX_POSTERS: usize = 12;
+/// Larger previews are scaled down to this width, to save memory.
+const MAX_POSTER_W: u32 = 800;
+
+/// Whether an element is a video we could play: `<video>`, or an embedded player.
+pub fn is_video(node: &Node) -> bool {
+    node.data.is_element_with_tag_name(&local_name!("video"))
+        || (node.data.is_element_with_tag_name(&local_name!("iframe"))
+            && node
+                .attr(local_name!("src"))
+                .and_then(|s| Url::parse("https://x.invalid").unwrap().join(s).ok())
+                .is_some_and(|u| video::is_embed(&u)))
 }
 
 impl Engine {
@@ -98,6 +124,33 @@ impl Engine {
             .map_err(|e| e.to_string())?;
         let url = Url::parse(&url).map_err(|e| e.to_string())?;
         Ok((url, String::from_utf8_lossy(&bytes).into_owned()))
+    }
+
+    /// A page of our own for addresses that are a video: a link to a video file,
+    /// and YouTube, whose own page is empty without JavaScript.
+    pub fn video_page(&self, rt: &tokio::runtime::Runtime, url: &Url) -> Option<(Url, String)> {
+        let (url, title, by) = if let Some(id) = video::youtube_id(url) {
+            let url = watch_url(&id);
+            let mut about = Url::parse("https://www.youtube.com/oembed?format=json").unwrap();
+            about.query_pairs_mut().append_pair("url", url.as_str());
+            let info: serde_json::Value = self
+                .fetch(rt, Self::get_request(about))
+                .ok()
+                .and_then(|(_, body)| serde_json::from_str(&body).ok())
+                .unwrap_or_default();
+            let title = info["title"].as_str().unwrap_or("YouTube video").to_string();
+            (url, title, info["author_name"].as_str().unwrap_or("").to_string())
+        } else if video::is_file(url) && matches!(url.scheme(), "http" | "https" | "file") {
+            let name = url.path_segments()?.next_back()?.to_string();
+            (url.clone(), name, url.host_str().unwrap_or("").to_string())
+        } else {
+            return None;
+        };
+        let html = include_str!("video.html")
+            .replace("{src}", &escape(url.as_str()))
+            .replace("{by}", &escape(&by))
+            .replace("{title}", &escape(&title));
+        Some((url, html))
     }
 
     pub fn get_request(url: Url) -> Request {
@@ -149,8 +202,38 @@ impl Engine {
             .map(|n| n.text_content().trim().to_string())
             .filter(|t| !t.is_empty())
             .unwrap_or_else(|| url.host_str().unwrap_or("").to_string());
-        Page { doc, url, title }
+        let (tx, posters_rx) = mpsc::channel();
+        let page = Page { doc, url, title, posters: HashMap::new(), posters_rx };
+        self.fetch_posters(&page, tx);
+        page
     }
+
+    fn fetch_posters(&self, page: &Page, tx: mpsc::Sender<(NodeId, RasterImageData)>) {
+        let wanted = page.videos().into_iter().map(|id| (id, page.poster_urls(id))).filter(|(_, urls)| !urls.is_empty());
+        for (id, urls) in wanted.take(MAX_POSTERS) {
+            let (net, tx) = (self.net.clone(), tx.clone());
+            tokio::spawn(async move {
+                for url in urls {
+                    let mut req = Request::get(url);
+                    req.headers.insert("user-agent", USER_AGENT.parse().unwrap());
+                    let Ok((_, bytes)) = net.fetch_async(req).await else { continue };
+                    let Ok(img) = image::load_from_memory(&bytes) else { continue };
+                    let img = if img.width() > MAX_POSTER_W { img.thumbnail(MAX_POSTER_W, MAX_POSTER_W) } else { img };
+                    let img = img.into_rgba8();
+                    let _ = tx.send((id, RasterImageData::new(img.width(), img.height(), Arc::new(img.into_raw()))));
+                    return;
+                }
+            });
+        }
+    }
+}
+
+fn watch_url(id: &str) -> Url {
+    Url::parse(&format!("https://www.youtube.com/watch?v={id}")).expect("ids are plain letters")
+}
+
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
 fn clone_fonts(f: &FontContext) -> FontContext {
@@ -170,12 +253,74 @@ impl Page {
     /// Pick up images and other late resources. Returns true when layout changed.
     pub fn poll(&mut self) -> bool {
         self.doc.handle_messages();
+        let had = self.posters.len();
+        self.posters.extend(self.posters_rx.try_iter());
         if self.doc.has_changes() {
             resolve(&mut self.doc);
             true
         } else {
-            false
+            self.posters.len() != had
         }
+    }
+
+    /// The page's videos, in document order.
+    pub fn videos(&self) -> Vec<NodeId> {
+        let mut found = Vec::new();
+        let mut todo = vec![self.doc.root_element().id];
+        while let Some(id) = todo.pop() {
+            let Some(n) = self.doc.get_node(id) else { continue };
+            if is_video(n) {
+                found.push(id);
+            }
+            todo.extend(n.children.iter().rev());
+        }
+        found
+    }
+
+    /// What to play for a video box. A `<video>` that a script would fill in has
+    /// no address, so then it is the page itself, which yt-dlp may know.
+    pub fn video_url(&self, id: NodeId) -> Url {
+        let own = |id: NodeId| {
+            let u = self.url.join(self.doc.get_node(id)?.attr(local_name!("src"))?.trim()).ok()?;
+            let allowed = matches!(u.scheme(), "http" | "https") || (u.scheme() == "file" && self.url.scheme() == "file");
+            allowed.then_some(u)
+        };
+        let children = self.doc.get_node(id).map(|n| n.children.to_vec()).unwrap_or_default();
+        let url = own(id)
+            .or_else(|| {
+                children
+                    .into_iter()
+                    .filter(|c| self.doc.get_node(*c).is_some_and(|n| n.data.is_element_with_tag_name(&local_name!("source"))))
+                    .find_map(own)
+            })
+            .unwrap_or_else(|| self.url.clone());
+        match video::youtube_id(&url) {
+            Some(id) => watch_url(&id),
+            None => url,
+        }
+    }
+
+    /// Where a video's preview may be, best first.
+    fn poster_urls(&self, id: NodeId) -> Vec<Url> {
+        let attr = |name| self.doc.get_node(id)?.attr(name).filter(|v| !v.trim().is_empty());
+        if let Some(p) = attr(local_name!("poster")) {
+            return self.url.join(p.trim()).into_iter().filter(|u| matches!(u.scheme(), "http" | "https")).collect();
+        }
+        let src = attr(local_name!("src")).and_then(|s| self.url.join(s.trim()).ok());
+        let Some(yt) = src.and_then(|u| video::youtube_id(&u)) else { return Vec::new() };
+        // Only the small one exists for every video.
+        ["hq720", "mqdefault"].iter().filter_map(|n| Url::parse(&format!("https://i.ytimg.com/vi/{yt}/{n}.jpg")).ok()).collect()
+    }
+
+    pub fn painted_videos<'a>(&'a self, playing: Option<NodeId>, loading: &'a str) -> Videos<'a> {
+        Videos { posters: &self.posters, playing, loading }
+    }
+
+    /// Rows from the top of the page to the top of an element, and its height.
+    pub fn rows_of(&self, id: NodeId) -> Option<(i32, i32)> {
+        let n = self.doc.get_node(id)?;
+        let y = n.absolute_position(0.0, 0.0).y;
+        Some(((y / CELL_H) as i32, (n.final_layout().size.height / CELL_H) as i32))
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16) {
